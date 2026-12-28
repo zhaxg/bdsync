@@ -8,6 +8,7 @@ package baidu
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"hash"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"path"
 	"strings"
@@ -58,10 +60,37 @@ func New(appID int, cookieStr string) (*Client, error) {
 	if appID == 0 {
 		appID = DefaultAppID
 	}
+	pcs := baidupcs.NewPCSWithCookieStr(appID, cookieStr)
+	fixSDKDNSCache(pcs)
 	return &Client{
-		pcs:       baidupcs.NewPCSWithCookieStr(appID, cookieStr),
+		pcs:       pcs,
 		cookieStr: cookieStr,
 	}, nil
+}
+
+// fixSDKDNSCache -- 绕过 SDK (requester/dial.go) 里的 dnscache 缺陷。
+//
+// dnscache.Resolver 把 DNS 解析失败也永久缓存（storeLocked 存 err，load 命中后
+// 不再重试，无 TTL），而 SDK 从不调 Refresh()。结果：一次瞬时 DNS 故障之后，
+// pcs.baidu.com 等域名永久 "no such host"，直到进程重启。
+//
+// 修法：把传输层的 DialContext 换成标准 net.Dialer（走系统解析器，无缓存陷阱），
+// 彻底绕开 SDK 的 dialContext → dnscache 链路。
+func fixSDKDNSCache(pcs *baidupcs.BaiduPCS) {
+	hc := pcs.GetClient()
+	if hc == nil {
+		return
+	}
+	// SetKeepAlive(true) 触发 lazyInit()，确保 transport 已创建（默认值不变）。
+	hc.SetKeepAlive(true)
+	t, ok := hc.Client.Transport.(*http.Transport)
+	if !ok {
+		return
+	}
+	t.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+		return d.DialContext(ctx, network, address)
+	}
 }
 
 // UK -- 秒传V2 的偏移计算需要用户 uk（SDK 内部带 24h 缓存）。

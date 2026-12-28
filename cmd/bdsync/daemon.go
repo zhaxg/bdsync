@@ -704,6 +704,9 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 								return fmt.Errorf("致命错误，daemon 停止: %w", dstats.FatalError)
 							}
 							logf("[!] drain 出错（下轮重试）: %v", drainErr)
+							if pend.Count > 0 && dstats.Uploaded == 0 && dstats.RapidOK == 0 {
+								logf("[!] %d 个待传文件本轮未能尝试（%s）", pend.Count, humanBytes(pend.Bytes))
+							}
 						}
 						lastChange = time.Now()
 					}

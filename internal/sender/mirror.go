@@ -516,6 +516,9 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 	})
 	res.MissingDirs = len(missingDirs)
 	if !dryRun {
+		var mkdirFailCount int
+		var firstMkdirErr error
+		var firstMkdirPath string
 		for _, rel := range missingDirs {
 			if err := ctx.Err(); err != nil {
 				return res, err
@@ -523,15 +526,28 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 			full := path.Join(s.remoteRoot, rel)
 			if err := s.ensureRemoteChain(full); err != nil {
 				res.Errors++
-				s.logf("[对账] 补建目录失败 %s: %v", rel, err)
+				mkdirFailCount++
+				if firstMkdirErr == nil {
+					firstMkdirErr, firstMkdirPath = err, rel
+				}
 				continue
 			}
 			if err := s.bc.Mkdir(full); err != nil {
 				res.Errors++
-				s.logf("[对账] 补建目录失败 %s: %v", rel, err)
+				mkdirFailCount++
+				if firstMkdirErr == nil {
+					firstMkdirErr, firstMkdirPath = err, rel
+				}
 				continue
 			}
 			s.logf("[对账-补建] %s/", rel)
+		}
+		if mkdirFailCount > 0 {
+			if mkdirFailCount <= 3 {
+				s.logf("[对账] 补建目录失败 %s: %v", firstMkdirPath, firstMkdirErr)
+			} else {
+				s.logf("[对账] 补建目录失败 %d 项，例：%s: %v", mkdirFailCount, firstMkdirPath, firstMkdirErr)
+			}
 		}
 	}
 

@@ -464,6 +464,9 @@ func (s *Sender) drainHistory(ctx context.Context, stats *Stats) error {
 	}()
 
 	tried := map[string]bool{}
+	var failCount int
+	var firstFailErr error
+	var firstFailPath string
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -473,7 +476,7 @@ func (s *Sender) drainHistory(ctx context.Context, stats *Stats) error {
 			return err
 		}
 		if len(items) == 0 {
-			return nil
+			break
 		}
 		newAny := false
 		for _, it := range items {
@@ -489,7 +492,10 @@ func (s *Sender) drainHistory(ctx context.Context, stats *Stats) error {
 					s.lim.onRateLimit()
 				}
 				stats.apply(func(st *Stats) { st.Failed++ })
-				s.logf("[!] 归档失败（保持队列，下轮重试）%s: %v", it.RelPath, aerr)
+				failCount++
+				if firstFailErr == nil {
+					firstFailErr, firstFailPath = aerr, it.RelPath
+				}
 				continue
 			}
 			if archived {
@@ -510,9 +516,19 @@ func (s *Sender) drainHistory(ctx context.Context, stats *Stats) error {
 			}
 		}
 		if !newAny {
-			return nil
+			break
 		}
 	}
+
+	// 聚合日志：网络故障时会几十条同时失败，逐条刷日志会淹没有用信息。
+	if failCount > 0 {
+		if failCount <= 3 {
+			s.logf("[!] 归档失败（保持队列，下轮重试）%s: %v", firstFailPath, firstFailErr)
+		} else {
+			s.logf("[!] 归档失败 %d 项（保持队列，下轮重试），例：%s: %v", failCount, firstFailPath, firstFailErr)
+		}
+	}
+	return nil
 }
 
 // uploadOne -- 单文件上传全流程（可并发调用）。
