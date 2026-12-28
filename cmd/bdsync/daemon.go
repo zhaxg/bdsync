@@ -174,6 +174,8 @@ func (r *runtimeState) applyLive(next *config.Config) {
 	cur.Quota = next.Quota
 	// exclude（重建 poll）
 	cur.Exclude = append([]string(nil), next.Exclude...)
+	// notify（热更新：webhook 等下次通知立即用新值）
+	cur.Notify = next.Notify
 	r.cfg = &cur
 	r.exclude = cur.Exclude
 	r.poll = detector.NewPoll(r.localRoot, rPollStore, detector.Options{
@@ -892,6 +894,7 @@ func configGet(rt *runtimeState) (string, map[string]any, []string) {
 		"concurrency":     snap.cfg.Sender.Concurrency,
 		"idle_threshold":  snap.cfg.Quota.IdleThreshold.String(),
 		"exclude":         snap.exclude,
+		"webhook":         snap.cfg.Notify.Webhook,
 	}
 	return text, basic, []string{"detector.mode", "service.log_file / log_max_mb / log_keep / db_path", "web.enabled / web.addr"}
 }
@@ -937,6 +940,9 @@ func configSave(rt *runtimeState, payload map[string]any) (applied, restart []st
 				}
 			}
 			m["exclude"] = list
+		}
+		if v, _ := st["webhook"].(string); v != "" || st["webhook"] != nil {
+			m["notify"] = map[string]any{"webhook": v}
 		}
 		if len(m) == 0 {
 			return nil, nil, fmt.Errorf("没有可保存的有效字段（留空 = 保持原值）")
@@ -1014,6 +1020,7 @@ func liveChanges(cur, next *config.Config) []string {
 	add("cpu_cap", fmt.Sprintf("%d/%d", cur.Quota.QuietCPUCap, cur.Quota.ActiveCPUCap),
 		fmt.Sprintf("%d/%d", next.Quota.QuietCPUCap, next.Quota.ActiveCPUCap))
 	add("exclude", strings.Join(cur.Exclude, ","), strings.Join(next.Exclude, ","))
+	add("notify.webhook", cur.Notify.Webhook, next.Notify.Webhook)
 	return out
 }
 

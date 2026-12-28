@@ -404,6 +404,7 @@ body.setup-mode #page-setup { padding-top: 12px; }
           <div class="field"><label>上传并发上限</label><input id="c-conc" type="number" min="1" max="64" placeholder="12"></div>
           <div class="field"><label>稳定性闸门（settle）</label><input id="c-settle" placeholder="10s"></div>
           <div class="field"><label>静默回 QUIET 阈值</label><input id="c-idle" placeholder="5m"></div>
+          <div class="field"><label>微信通知（PushPlus token）</label><input id="c-webhook" placeholder="留空不通知"></div>
           <div class="field ex"><label>排除规则（每行一条）</label><textarea id="c-exclude" placeholder="*.tmp&#10;~$*&#10;.stfolder/"></textarea></div>
         </div>
         <div class="btnrow" style="margin-top:16px">
@@ -782,6 +783,7 @@ async function loadConfig() {
   $("c-conc").value = b.concurrency ?? "";
   $("c-idle").value = b.idle_threshold ?? "";
   $("c-exclude").value = (b.exclude ?? []).join("\n");
+  $("c-webhook").value = b.webhook ?? "";
   $("c-yaml").value = d.yaml ?? "";
   $("cfg-hints").innerHTML = (d.restart_fields && d.restart_fields.length)
     ? "以下修改需要重启进程生效：" + d.restart_fields.map(x=>"<b>"+x+"</b>").join("、") : "";
@@ -812,6 +814,7 @@ $("btn-save").onclick = () => saveConfig({settings: {
   concurrency: +$("c-conc").value,
   idle_threshold: $("c-idle").value.trim(),
   exclude: $("c-exclude").value.split("\n").map(s=>s.trim()).filter(Boolean),
+  webhook: $("c-webhook").value.trim(),
 }});
 $("btn-yaml").onclick = () => { $("yamlcard").style.display = "block"; $("c-yaml").focus(); };
 $("btn-hideyaml").onclick = () => { $("yamlcard").style.display = "none"; };
