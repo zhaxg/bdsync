@@ -1,7 +1,14 @@
-// Package notify -- 后台服务的告警通知（Windows 弹窗 + Webhook 推送）。
+// Package notify -- 后台服务的告警通知（Windows 弹窗 + 微信推送）。
 //
 // 场景：daemon 无人值守运行，登录过期/阻塞/持续失败等问题如果只写日志，
 // 用户可能几天后才发现。通知把关键事件推到微信/手机通知栏。
+//
+// 支持的推送渠道（webhook 字段自动识别）：
+//   - PushPlus:   填 token（如 "abc123..."）
+//   - Server酱:   填 URL（https://sctapi.ftqq.com/<KEY>.send）
+//   - Bark:       填 URL（https://api.day.app/<KEY>）
+//   - 企业微信:   填 URL（https://qyapi.weixin.qq.com/...）
+//   - 钉钉:       填 URL（https://oapi.dingtalk.com/...）
 //
 // 去重：同类告警在 cooldown 窗口内只发一次，避免网络抖动时刷屏。
 package notify
@@ -21,7 +28,7 @@ import (
 // Notifier -- 告警通知器。
 type Notifier struct {
 	Toast    bool          // Windows 桌面弹窗（非 Windows 自动跳过）
-	Webhook  string        // Server酱 / Bark / 企业微信 等 URL
+	Webhook  string        // PushPlus token 或 webhook URL
 	Cooldown time.Duration // 同 key 去重窗口（0 = 30 分钟）
 
 	mu       sync.Mutex
@@ -72,13 +79,13 @@ func (n *Notifier) SendCritical(key, title, message string) {
 	n.dispatch(title, message)
 }
 
-// dispatch -- 实际发送（弹窗 + webhook）。
+// dispatch -- 实际发送（弹窗 + 微信推送）。
 func (n *Notifier) dispatch(title, message string) {
 	if n.Toast && runtime.GOOS == "windows" {
 		go n.sendToast(title, message)
 	}
 	if n.Webhook != "" {
-		go n.sendWebhook(title, message)
+		go n.sendPush(title, message)
 	}
 }
 
@@ -101,12 +108,12 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 	}
 }
 
-// sendWebhook -- POST JSON 到 webhook URL。
-//
-// Server酱 实测必须用 JSON（form 表单会报 30001 database error）。
-// payload 按服务类型自动适配字段名。
-func (n *Notifier) sendWebhook(title, message string) {
-	payload := buildPayload(n.Webhook, title, message)
+// pushPlusURL -- PushPlus 固定接口地址。
+const pushPlusURL = "http://www.pushplus.plus/send"
+
+// sendPush -- 发送到配置的推送渠道。
+func (n *Notifier) sendPush(title, message string) {
+	url, payload := buildRequest(n.Webhook, title, message)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		if logf != nil {
@@ -115,7 +122,7 @@ func (n *Notifier) sendWebhook(title, message string) {
 		return
 	}
 
-	req, err := http.NewRequest("POST", n.Webhook, bytes.NewReader(body))
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		if logf != nil {
 			logf("[通知] 请求构建失败: %v", err)
@@ -139,29 +146,41 @@ func (n *Notifier) sendWebhook(title, message string) {
 	}
 }
 
-// buildPayload -- 根据 webhook URL 特征选择字段名。
-func buildPayload(webhookURL, title, message string) map[string]any {
+// buildRequest -- 根据 webhook 配置返回 (URL, payload)。
+//
+// 简单规则：不含 "://" 的值视为 PushPlus token，走固定接口；
+// 否则按 URL 特征识别服务类型，适配各自字段名。
+func buildRequest(webhook, title, message string) (string, map[string]any) {
+	// PushPlus：纯 token（无 URL）
+	if !strings.Contains(webhook, "://") {
+		return pushPlusURL, map[string]any{
+			"token":   webhook,
+			"title":   title,
+			"content": message,
+		}
+	}
+
 	switch {
-	case strings.Contains(webhookURL, "sctapi.ftqq.com"):
-		// Server酱：title + despn（JSON 格式）
-		return map[string]any{"title": title, "despn": message}
-	case strings.Contains(webhookURL, "api.day.app"):
+	case strings.Contains(webhook, "sctapi.ftqq.com"):
+		// Server酱：title + despn（必须 JSON，form 会报 30001）
+		return webhook, map[string]any{"title": title, "despn": message}
+	case strings.Contains(webhook, "api.day.app"):
 		// Bark：title + body
-		return map[string]any{"title": title, "body": message}
-	case strings.Contains(webhookURL, "qyapi.weixin.qq.com"):
+		return webhook, map[string]any{"title": title, "body": message}
+	case strings.Contains(webhook, "qyapi.weixin.qq.com"):
 		// 企业微信机器人
-		return map[string]any{
+		return webhook, map[string]any{
 			"msgtype": "text",
 			"text":    map[string]string{"content": title + "\n" + message},
 		}
-	case strings.Contains(webhookURL, "oapi.dingtalk.com"):
+	case strings.Contains(webhook, "oapi.dingtalk.com"):
 		// 钉钉机器人
-		return map[string]any{
+		return webhook, map[string]any{
 			"msgtype": "text",
 			"text":    map[string]string{"content": title + "\n" + message},
 		}
 	default:
-		// 通用：尽量兼容
-		return map[string]any{"title": title, "message": message, "body": message, "despn": message}
+		// 通用 webhook
+		return webhook, map[string]any{"title": title, "message": message}
 	}
 }
