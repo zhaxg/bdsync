@@ -70,6 +70,7 @@ type runtimeState struct {
 	paused    bool
 	active    bool
 	wake      bool // 恢复运行后立即检测
+	wakeCh    chan struct{} // 非阻塞唤醒 tick（QUIET 30s 时立即拉回）
 	lastScan  *activity
 	lastDrain *activity
 
@@ -129,6 +130,15 @@ func (r *runtimeState) setPaused(v bool) {
 		r.wake = true // 恢复 → 下个 tick 立即检测
 	}
 	r.mu.Unlock()
+	r.signalWake()
+}
+
+// signalWake -- 非阻塞唤醒主循环（QUIET 30s tick 时立即拉回 1s）。
+func (r *runtimeState) signalWake() {
+	select {
+	case r.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (r *runtimeState) consumeWake() bool {
@@ -199,7 +209,7 @@ func (r *runtimeState) Resume() bool {
 	if r.stopping.Load() {
 		return false
 	}
-	r.setPaused(false)
+	r.setPaused(false) // 内含 signalWake
 	return true
 }
 
@@ -444,6 +454,7 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 		stop: stop, localRoot: localRoot, remoteRoot: remoteRoot,
 		backend: mode, schemaVer: schemaVer, startedAt: time.Now(),
 		quietCap: eff.Quota.QuietCPUCap,
+		wakeCh:  make(chan struct{}, 1),
 	}
 	if opts.OnReady != nil {
 		opts.OnReady(rt, st)
@@ -501,6 +512,15 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 		}
 	}
 
+	// 自适应 tick：活跃/暂停 1s（保证响应），QUIET 30s（消除 CPU 抖动）。
+	// time.Ticker 不能改间隔，用 Timer + Reset；wake 机制保证外部事件立即拉回 1s。
+	const (
+		tickActive = time.Second
+		tickQuiet  = 30 * time.Second
+	)
+	tickTimer := time.NewTimer(tickActive)
+	defer tickTimer.Stop()
+
 	var (
 		lastChange          = time.Now()
 		lastDetect          time.Time
@@ -515,15 +535,16 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 		lastPendQuery time.Time
 	)
 
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
 			logf("daemon 退出（停止请求/信号）")
 			return nil
-		case now := <-tick.C:
+		case <-rt.wakeCh:
+			// 外部唤醒（看板恢复/控制信号）：立即跑一轮
+			tickTimer.Reset(0)
+			continue
+		case now := <-tickTimer.C:
 			snap := rt.snap()
 			if rt.consumeWake() {
 				lastDetect = time.Time{} // 恢复后立即检测
@@ -730,6 +751,13 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 					}
 				}
 			}
+			// 自适应 tick：QUIET 时拉长到 30s，否则 1s。
+			snap2 := rt.snap()
+			nextTick := tickActive
+			if !snap2.active && !snap2.paused {
+				nextTick = tickQuiet
+			}
+			tickTimer.Reset(nextTick)
 		}
 	}
 }
