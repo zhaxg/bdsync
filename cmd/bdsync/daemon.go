@@ -21,6 +21,7 @@ import (
 	"bdsync/internal/detector"
 	"bdsync/internal/index"
 	"bdsync/internal/logx"
+	"bdsync/internal/notify"
 	"bdsync/internal/power"
 	"bdsync/internal/sender"
 	"bdsync/web"
@@ -407,6 +408,14 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 		hub.Append(line)
 	}
 
+	// 通知器：Webhook（Server酱/Bark）+ Windows 弹窗
+	ntf := &notify.Notifier{
+		Toast:    eff.Notify.ToastEnabled(),
+		Webhook:  eff.Notify.Webhook,
+		Cooldown: time.Duration(eff.Notify.Cooldown.Nanos()),
+	}
+	notify.SetLogger(logf)
+
 	power.ConfigureCaps(eff.Quota.QuietCPUCap, eff.Quota.ActiveCPUCap)
 
 	snd := sender.New(st, bc, sender.Options{
@@ -551,6 +560,9 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 					if pend.Blocked > 0 {
 						logf("[!] 心跳告警：%d 项已超过 %d 次尝试上限，不再自动重试（已记入索引 last_err，可用 check 查看）",
 							pend.Blocked, index.MaxAttempts)
+						ntf.Send("blocked", "bdsync 同步失败",
+							fmt.Sprintf("%d 个文件已超过 %d 次重试上限，不再自动同步。请检查网络或打开日志排查。",
+								pend.Blocked, index.MaxAttempts))
 					}
 				}
 			}
@@ -701,11 +713,15 @@ func runService(ctx context.Context, stop context.CancelFunc, eff *config.Config
 								return nil // 信号/看板停止
 							}
 							if dstats.FatalError != nil {
+								ntf.SendCritical("fatal", "bdsync 已停止",
+									fmt.Sprintf("致命错误：%v\n请打开配置页处理（如更换 cookie）。", dstats.FatalError))
 								return fmt.Errorf("致命错误，daemon 停止: %w", dstats.FatalError)
 							}
 							logf("[!] drain 出错（下轮重试）: %v", drainErr)
 							if pend.Count > 0 && dstats.Uploaded == 0 && dstats.RapidOK == 0 {
 								logf("[!] %d 个待传文件本轮未能尝试（%s）", pend.Count, humanBytes(pend.Bytes))
+								ntf.Send("drain-fail", "bdsync 同步受阻",
+									fmt.Sprintf("%d 个文件积压 %s。连续失败中，检查网络。", pend.Count, humanBytes(pend.Bytes)))
 							}
 						}
 						lastChange = time.Now()

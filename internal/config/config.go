@@ -205,6 +205,31 @@ type Config struct {
 	Exclude  []string       `yaml:"exclude"`
 	Service  ServiceConfig  `yaml:"service"`
 	Web      WebConfig      `yaml:"web"`
+	Notify   NotifyConfig   `yaml:"notify"`
+}
+
+// NotifyConfig -- 告警通知（daemon 无人值守时把关键错误推给用户）。
+//
+// 双通道：
+//   - toast:   Windows 桌面弹窗（零配置，登录时可见）
+//   - webhook: 推送到手机（Server酱/Bark/企业微信等，配一个 URL 即可）
+//
+// 去重：cooldown 窗口内同类告警只发一次，避免网络抖动时刷屏。
+type NotifyConfig struct {
+	// Toast -- Windows 桌面弹窗。默认 true。
+	Toast *bool `yaml:"toast"`
+	// Webhook -- 通知 URL。
+	//   Server酱:  https://sctapi.ftqq.com/<SendKey>.send
+	//   Bark:      https://api.day.app/<BARK_KEY>
+	//   自建中转:  任意接收 POST 的地址
+	Webhook string `yaml:"webhook"`
+	// Cooldown -- 同类告警去重窗口（"30m"、"1h"）。默认 30m。
+	Cooldown Duration `yaml:"cooldown"`
+}
+
+// ToastEnabled -- 零值/未写时默认开弹窗。
+func (nc NotifyConfig) ToastEnabled() bool {
+	return nc.Toast == nil || *nc.Toast
 }
 
 // MirrorConfig -- 镜像模式（folderRA == folderLA + 远端历史）。
@@ -365,6 +390,9 @@ func Default() *Config {
 			LogFile:  "logs/bdsync.log",
 			LogMaxMB: 10,
 			LogKeep:  7,
+		},
+		Notify: NotifyConfig{
+			Cooldown: Duration{d: 30 * 60 * 1_000_000_000}, // 30m
 		},
 		Web: WebConfig{
 			Enabled: false, // design §13：默认关闭，--web 或配置开启
