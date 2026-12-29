@@ -96,8 +96,8 @@ func Classify(err error) Action {
 			return ActionRetry // 请求过于频繁
 		case 31363:
 			return ActionRetry // superfile2 block miss：上传状态失效
-		case 31079, 2:
-			return ActionDone // 秒传未命中/边缘输入 → 调用方转分片（不是错误）
+		case 31079, 2, -7:
+			return ActionDone // 秒传未命中/边缘输入/分享已删 → 调用方转分片（不是错误）
 		case 31061:
 			return ActionDone // 文件已存在
 		case 31066, -9:
@@ -711,8 +711,9 @@ func (s *Sender) uploadOne(ctx context.Context, e index.PendingEntry, stats *Sta
 				code = pe.GetRemoteErrCode()
 			}
 			switch code {
-			case 31079, 2:
-				// 31079=秒传未命中；2=服务端对边缘输入的通用报错 → 都降级分片
+			case 31079, 2, -7:
+				// 31079=秒传未命中；2=边缘输入通用报错；-7=分享已删除/取消
+				// → 都是秒传层面的问题，降级分片上传即可，不是真正的失败
 				s.logf("[~] %s 秒传未命中(code=%d)，转分片上传", e.RelPath, code)
 			case 31061, 1919810:
 				// 远端已存在/内容未变化 → 按成功处理
