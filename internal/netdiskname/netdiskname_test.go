@@ -63,3 +63,28 @@ func TestMarked(t *testing.T) {
 		t.Error("Marked 不应误判普通错误")
 	}
 }
+
+func TestSanitizeRemoteComponent(t *testing.T) {
+	tests := []struct{ in, want string }{
+		// 数学 Sans-Serif Bold Italic（实际问题文件：𝙞𝙥𝙖𝙙）
+		{"\U0001D65E\U0001D665\U0001D656\U0001D659电脑高清壁纸", "ipad电脑高清壁纸"},
+		// 全角竖线
+		{"a｜b.jpg", "a|b.jpg"},
+		// emoji
+		{"壁纸\U0001F34E壁纸.jpg", "壁纸_壁纸.jpg"},
+		// 零宽字符去掉
+		{"a\u200Bb\u200Dc\uFEFF.txt", "abc.txt"},
+		// 正常中文/韩文/日文不受影响
+		{"中文文件.txt", "中文文件.txt"},
+		{"日本語ファイル.txt", "日本語ファイル.txt"},
+		{"한국어.txt", "한국어.txt"},
+		// 普通 ASCII 原样
+		{"normal_file-123.jpg", "normal_file-123.jpg"},
+	}
+	for _, tt := range tests {
+		got := SanitizeRemoteComponent(tt.in)
+		if got != tt.want {
+			t.Errorf("SanitizeRemoteComponent(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

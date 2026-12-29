@@ -112,3 +112,125 @@ const ErrPrefix = "非法文件名: "
 func Marked(lastErr string) bool {
 	return strings.HasPrefix(lastErr, ErrPrefix)
 }
+
+// SanitizeRemoteComponent -- 把本地文件名中百度 API 无法处理的字符替换为安全等价物。
+//
+// 实测背景（2026-12）：含数学 Unicode 变体（U+1D65E 等）、emoji（U+1F34E）、
+// 全角竖线（U+FF5C）的文件名，秒传/分片上传/合并全部返回 -7 "该分享已删除或已取消"，
+// 不是限流也不是路径不存在 —— 是 API 层的编码处理缺陷。
+//
+// 原则：只映射、不删除（保留可辨识度）；确定性（同输入 → 同输出）；
+// 已安全的字符原样保留（不误伤正常中文、日文、韩文）。
+func SanitizeRemoteComponent(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r >= 0x1D400 && r <= 0x1D7FF:
+			// 数学字母数字符号 → ASCII 对应字母
+			b.WriteRune(mathAlphaToASCII(r))
+		case r >= 0xFF01 && r <= 0xFF5E:
+			// 全角 ASCII 变体（！-～）→ 半角
+			b.WriteRune(r - 0xFEE0)
+		case r == 0xFF5C: // 全角竖线 ｜
+			b.WriteRune('|')
+		case r >= 0x1F000 && r <= 0x1FAFF:
+			// emoji / 象形文字补充区 → 下划线
+			b.WriteRune('_')
+		case r >= 0x2600 && r <= 0x27BF:
+			// 杂项符号 + 装饰符号（☀✂等）→ 下划线
+			b.WriteRune('_')
+		case r == 0x200B || r == 0x200C || r == 0x200D || r == 0xFEFF:
+			// 零宽字符 → 去掉
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// SanitizeRemotePath -- 对 `/` 分隔的相对路径逐组件规范化。
+func SanitizeRemotePath(relPath string) string {
+	if relPath == "" {
+		return relPath
+	}
+	parts := strings.Split(relPath, "/")
+	for i, p := range parts {
+		parts[i] = SanitizeRemoteComponent(p)
+	}
+	return strings.Join(parts, "/")
+}
+
+// mathAlphaToASCII -- 数学字母数字符号（U+1D400–U+1D7FF）→ 基本拉丁字母/数字。
+// 同一字母有粗体/斜体/花体等 10+ 变体，统一映射到 ASCII 原形。
+func mathAlphaToASCII(r rune) rune {
+	// 每 32 个码点为一组：A-Z(26) + a-z(26) + 数字 0-9(10) 偏移量不同
+	// U+1D400 起：Bold A-Z, Bold a-z, Bold 0-9, Italic A-Z, ...
+	// 简化：用区间减法把最常见的几组映射回 ASCII。
+	switch {
+	case r >= 0x1D400 && r <= 0x1D419: // Bold A-Z
+		return 'A' + (r - 0x1D400)
+	case r >= 0x1D41A && r <= 0x1D433: // Bold a-z
+		return 'a' + (r - 0x1D41A)
+	case r >= 0x1D434 && r <= 0x1D44D: // Italic A-Z
+		return 'A' + (r - 0x1D434)
+	case r >= 0x1D44E && r <= 0x1D467: // Italic a-z
+		return 'a' + (r - 0x1D44E)
+	case r >= 0x1D468 && r <= 0x1D481: // Bold Italic A-Z
+		return 'A' + (r - 0x1D468)
+	case r >= 0x1D482 && r <= 0x1D49B: // Bold Italic a-z
+		return 'a' + (r - 0x1D482)
+	case r >= 0x1D49C && r <= 0x1D4B5: // Script A-Z
+		return 'A' + (r - 0x1D49C)
+	case r >= 0x1D4B6 && r <= 0x1D4CF: // Script a-z
+		return 'a' + (r - 0x1D4B6)
+	case r >= 0x1D4D0 && r <= 0x1D4E9: // Bold Script A-Z
+		return 'A' + (r - 0x1D4D0)
+	case r >= 0x1D4EA && r <= 0x1D503: // Bold Script a-z
+		return 'a' + (r - 0x1D4EA)
+	case r >= 0x1D504 && r <= 0x1D51D: // Fraktur A-Z
+		return 'A' + (r - 0x1D504)
+	case r >= 0x1D51E && r <= 0x1D537: // Fraktur a-z
+		return 'a' + (r - 0x1D51E)
+	case r >= 0x1D538 && r <= 0x1D551: // Double-Struck A-Z
+		return 'A' + (r - 0x1D538)
+	case r >= 0x1D552 && r <= 0x1D56B: // Double-Struck a-z
+		return 'a' + (r - 0x1D552)
+	case r >= 0x1D56C && r <= 0x1D585: // Bold Fraktur A-Z
+		return 'A' + (r - 0x1D56C)
+	case r >= 0x1D586 && r <= 0x1D59F: // Bold Fraktur a-z
+		return 'a' + (r - 0x1D586)
+	case r >= 0x1D5A0 && r <= 0x1D5B9: // Sans-Serif A-Z
+		return 'A' + (r - 0x1D5A0)
+	case r >= 0x1D5BA && r <= 0x1D5D3: // Sans-Serif a-z
+		return 'a' + (r - 0x1D5BA)
+	case r >= 0x1D5D4 && r <= 0x1D5ED: // Sans-Serif Bold A-Z
+		return 'A' + (r - 0x1D5D4)
+	case r >= 0x1D5EE && r <= 0x1D607: // Sans-Serif Bold a-z
+		return 'a' + (r - 0x1D5EE)
+	case r >= 0x1D608 && r <= 0x1D621: // Sans-Serif Italic A-Z
+		return 'A' + (r - 0x1D608)
+	case r >= 0x1D622 && r <= 0x1D63B: // Sans-Serif Italic a-z
+		return 'a' + (r - 0x1D622)
+	case r >= 0x1D63C && r <= 0x1D655: // Sans-Serif Bold Italic A-Z
+		return 'A' + (r - 0x1D63C)
+	case r >= 0x1D656 && r <= 0x1D66F: // Sans-Serif Bold Italic a-z ← iPаd 就在这段
+		return 'a' + (r - 0x1D656)
+	case r >= 0x1D670 && r <= 0x1D689: // Monospace A-Z
+		return 'A' + (r - 0x1D670)
+	case r >= 0x1D68A && r <= 0x1D6A3: // Monospace a-z
+		return 'a' + (r - 0x1D6A3)
+	// 数字段
+	case r >= 0x1D7CE && r <= 0x1D7D7: // Bold 0-9
+		return '0' + (r - 0x1D7CE)
+	case r >= 0x1D7D8 && r <= 0x1D7E1: // Double-Struck 0-9
+		return '0' + (r - 0x1D7D8)
+	case r >= 0x1D7E2 && r <= 0x1D7EB: // Sans-Serif 0-9
+		return '0' + (r - 0x1D7E2)
+	case r >= 0x1D7EC && r <= 0x1D7F5: // Sans-Serif Bold 0-9
+		return '0' + (r - 0x1D7EC)
+	case r >= 0x1D7F6 && r <= 0x1D7FF: // Monospace 0-9
+		return '0' + (r - 0x1D7F6)
+	}
+	return '_' // 未覆盖的数学变体兜底
+}

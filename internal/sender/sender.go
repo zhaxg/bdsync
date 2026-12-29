@@ -37,6 +37,7 @@ import (
 
 	"bdsync/internal/baidu"
 	"bdsync/internal/index"
+	"bdsync/internal/netdiskname"
 )
 
 // defaultContentSize -- 秒传V2 的防伪切片长度（上游 DefaultContentSize = 4KB）。
@@ -537,7 +538,7 @@ func (s *Sender) uploadOne(ctx context.Context, e index.PendingEntry, stats *Sta
 	policy := s.getPolicy()
 	stats.apply(func(st *Stats) { st.Claimed++ })
 	full := filepath.Join(s.localRoot, filepath.FromSlash(e.RelPath))
-	remotePath := path.Join(s.remoteRoot, e.RelPath)
+	remotePath := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(e.RelPath))
 
 	finish := func(fi *baidu.FileInfo, rapid bool) Action {
 		applied, err := s.st.FinishUpload(ctx, e, fi.FsID, fi.Size, fi.Mtime, fi.MD5)

@@ -14,6 +14,7 @@ import (
 
 	"bdsync/internal/baidu"
 	"bdsync/internal/index"
+	"bdsync/internal/netdiskname"
 )
 
 // 镜像模式（config.MirrorConfig）：folderRA 主树路径清单永远等于本地清单；
@@ -48,7 +49,7 @@ func (s *Sender) archiveRemote(ctx context.Context, targetBaseRel, srcRel string
 	if rMtime <= 0 {
 		rMtime = time.Now().Unix()
 	}
-	src := path.Join(s.remoteRoot, srcRel)
+	src := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(srcRel))
 	date := historyDateBucket()
 	target := path.Join(s.remoteRoot, s.historyDir, date,
 		targetBaseRel+"@"+strconv.FormatInt(rMtime, 10))
@@ -180,7 +181,7 @@ func (s *Sender) pruneEmptyDirs(ctx context.Context, seeds map[string]bool) int 
 			if err := ctx.Err(); err != nil {
 				return removed
 			}
-			full := path.Join(s.remoteRoot, d)
+			full := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(d))
 			// 护栏：不动 remoteRoot 本体，绝不动 .history 及其子树
 			if full == s.remoteRoot || full == histRoot || strings.HasPrefix(full, histRoot+"/") {
 				break
@@ -324,7 +325,7 @@ func (s *Sender) renameOne(ctx context.Context, it index.PendingRenamed, stats *
 		return
 	}
 
-	dst := path.Join(s.remoteRoot, it.RelPath)
+	dst := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(it.RelPath))
 
 	// 幂等：目标已存在 = 上次 mv 已成功（崩溃在记账前）
 	if fi, merr := s.bc.Meta(dst); merr == nil && fi != nil {
@@ -339,7 +340,7 @@ func (s *Sender) renameOne(ctx context.Context, it index.PendingRenamed, stats *
 		s.logf("[!] 改名建目录失败（下轮重试）%s: %v", it.RelPath, err)
 		return
 	}
-	src := path.Join(s.remoteRoot, it.OldPath)
+	src := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(it.OldPath))
 	if err := s.bc.Move(src, dst); err != nil {
 		if baidu.RemoteMissing(err) {
 			// 旧路径远端已不存在：无从移动 → 交给上传流程补新路径
@@ -523,7 +524,7 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 			if err := ctx.Err(); err != nil {
 				return res, err
 			}
-			full := path.Join(s.remoteRoot, rel)
+			full := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(rel))
 			if err := s.ensureRemoteChain(full); err != nil {
 				res.Errors++
 				mkdirFailCount++
