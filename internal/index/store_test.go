@@ -27,7 +27,7 @@ func insertIdentical(t *testing.T, st *Store, rel string, size, mtime int64, fsi
 		t.Fatal(err)
 	}
 	if _, err := st.FinishUpload(ctx, PendingEntry{RelPath: rel, Size: size, MtimeNs: mtime},
-		fsid, size, rmtime, "md5-"+rel); err != nil {
+		fsid, size, rmtime, "md5-"+rel, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -49,7 +49,7 @@ func TestFinishUpload_SnapshotGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, err := st.FinishUpload(ctx, PendingEntry{RelPath: "g.txt", Size: 10, MtimeNs: 100},
-		900, 10, 300, "md5-old")
+		900, 10, 300, "md5-old", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestRewriteSubtree_RenameRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.FinishUpload(ctx, PendingEntry{RelPath: "d/g.txt", Size: 5, MtimeNs: 250},
-		700, 5, 233, "md5-g"); err != nil {
+		700, 5, 233, "md5-g", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.MarkMissing(ctx, 1, []string{"d/g.txt"}); err != nil {

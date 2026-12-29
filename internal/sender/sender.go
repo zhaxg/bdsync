@@ -66,10 +66,15 @@ const (
 	ActionDeferred               // 稳定性闸门推迟（不算失败）
 )
 
-// isRateLimited -- 远端「请求过于频繁」（errno 6）。
+// isRateLimited -- 远端限流/拒绝服务。
+// errno 6 = 请求过于频繁；errno 31034 = pcs refuse service（批量操作触发）。
 func isRateLimited(err error) bool {
 	pe, ok := baidu.AsPCSError(err)
-	return ok && pe.GetErrType() == pcserror.ErrTypeRemoteError && pe.GetRemoteErrCode() == 6
+	if !ok || pe.GetErrType() != pcserror.ErrTypeRemoteError {
+		return false
+	}
+	code := pe.GetRemoteErrCode()
+	return code == 6 || code == 31034
 }
 
 // Classify -- 把 SDK 错误映射为处理动作（design §12 错误分类表 + fork 实际错误码）。
@@ -487,7 +492,7 @@ func (s *Sender) drainHistory(ctx context.Context, stats *Stats) error {
 			newAny = true
 			tried[it.RelPath] = true
 
-			archived, aerr := s.archiveRemote(ctx, it.RelPath, historySrcRel(it), it.RMtime)
+			archived, aerr := s.archiveRemote(ctx, it.RelPath, historySrcRel(it), "", it.RMtime)
 			if aerr != nil {
 				if isRateLimited(aerr) {
 					s.lim.onRateLimit()
@@ -538,10 +543,21 @@ func (s *Sender) uploadOne(ctx context.Context, e index.PendingEntry, stats *Sta
 	policy := s.getPolicy()
 	stats.apply(func(st *Stats) { st.Claimed++ })
 	full := filepath.Join(s.localRoot, filepath.FromSlash(e.RelPath))
-	remotePath := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(e.RelPath))
+	// 远端文件名：优先用 DB 记录的实际名（r_path），没有则 sanitize。
+	// 老文件在 r_path 列加入前就传好了（原始名），r_path 为空但 r_fsid 有值 → 用原始名。
+	var remoteRel string
+	switch {
+	case e.RPath != "":
+		remoteRel = e.RPath
+	case e.HasRemote:
+		remoteRel = e.RelPath // 老文件：远端是原始名
+	default:
+		remoteRel = netdiskname.SanitizeRemotePath(e.RelPath)
+	}
+	remotePath := path.Join(s.remoteRoot, remoteRel)
 
 	finish := func(fi *baidu.FileInfo, rapid bool) Action {
-		applied, err := s.st.FinishUpload(ctx, e, fi.FsID, fi.Size, fi.Mtime, fi.MD5)
+		applied, err := s.st.FinishUpload(ctx, e, fi.FsID, fi.Size, fi.Mtime, fi.MD5, remoteRel)
 		if err != nil {
 			s.logf("[!] 回写索引失败 %s: %v", e.RelPath, err)
 		}
@@ -603,7 +619,7 @@ func (s *Sender) uploadOne(ctx context.Context, e index.PendingEntry, stats *Sta
 	// ── 1.5 镜像模式：覆盖前先归档远端旧版（服务器端 Move，零带宽）──
 	// 归档失败绝不继续上传 ---- 旧版还在主树时不能用新内容覆盖（历史优先）。
 	if s.mirrorOn && e.HasRemote {
-		archived, aerr := s.archiveRemote(ctx, e.RelPath, e.RelPath, e.RMtime)
+		archived, aerr := s.archiveRemote(ctx, e.RelPath, e.RelPath, remoteRel, e.RMtime)
 		if aerr != nil {
 			if isRateLimited(aerr) {
 				s.lim.onRateLimit()

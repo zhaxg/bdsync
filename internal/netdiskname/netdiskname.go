@@ -130,10 +130,13 @@ func SanitizeRemoteComponent(name string) string {
 			// 数学字母数字符号 → ASCII 对应字母
 			b.WriteRune(mathAlphaToASCII(r))
 		case r >= 0xFF01 && r <= 0xFF5E:
-			// 全角 ASCII 变体（！-～）→ 半角
-			b.WriteRune(r - 0xFEE0)
-		case r == 0xFF5C: // 全角竖线 ｜
-			b.WriteRune('|')
+			// 全角 ASCII 变体（！-～）→ 半角；若半角仍是网盘非法字符则替换成 _
+			half := r - 0xFEE0
+			if strings.ContainsRune(illegalChars, half) {
+				b.WriteRune('_')
+			} else {
+				b.WriteRune(half)
+			}
 		case r >= 0x1F000 && r <= 0x1FAFF:
 			// emoji / 象形文字补充区 → 下划线
 			b.WriteRune('_')

@@ -38,7 +38,7 @@ const (
 	reconcileGuardRatio = 0.5
 )
 
-func (s *Sender) archiveRemote(ctx context.Context, targetBaseRel, srcRel string, rMtime int64) (bool, error) {
+func (s *Sender) archiveRemote(ctx context.Context, targetBaseRel, srcRel, remoteRel string, rMtime int64) (bool, error) {
 	if !s.mirrorOn || s.historyDir == "" {
 		return false, nil
 	}
@@ -49,7 +49,11 @@ func (s *Sender) archiveRemote(ctx context.Context, targetBaseRel, srcRel string
 	if rMtime <= 0 {
 		rMtime = time.Now().Unix()
 	}
-	src := path.Join(s.remoteRoot, netdiskname.SanitizeRemotePath(srcRel))
+	// 远端源路径：优先用实际名（remoteRel），没有则 sanitize
+	if remoteRel == "" {
+		remoteRel = netdiskname.SanitizeRemotePath(srcRel)
+	}
+	src := path.Join(s.remoteRoot, remoteRel)
 	date := historyDateBucket()
 	target := path.Join(s.remoteRoot, s.historyDir, date,
 		targetBaseRel+"@"+strconv.FormatInt(rMtime, 10))
@@ -296,7 +300,7 @@ func (s *Sender) renameOne(ctx context.Context, it index.PendingRenamed, stats *
 	// history 策略（配置降级）：归档旧版 + 正常流程重传
 	if s.onRename == "history" {
 		if it.HasRemote || it.IsDir {
-			archived, aerr := s.archiveRemote(ctx, it.RelPath, it.OldPath, it.RMtime)
+			archived, aerr := s.archiveRemote(ctx, it.RelPath, it.OldPath, "", it.RMtime) // 改名场景：远端是旧名，无 r_path 记录
 			if aerr != nil {
 				s.logf("[!] 改名归档失败（下轮重试）%s: %v", it.RelPath, aerr)
 				return
@@ -436,14 +440,8 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 	if err != nil {
 		return nil, err
 	}
-	// 远端路径用的是 SanitizeRemotePath 规范化后的名字（上传/归档/改名统一走），
-	// manifest 的 key 也必须走同一条规范化，否则含特殊字符的文件永远对不上：
-	// 远端返回 "ipad壁纸.jpg"，manifest 里是 "𝙞𝙥𝙖𝙙壁纸.jpg"，比对必错。
-	sanitizedManifest := make(map[string]bool, len(manifest))
-	for rel, isDir := range manifest {
-		sanitizedManifest[netdiskname.SanitizeRemotePath(rel)] = isDir
-	}
-	manifest = sanitizedManifest
+	// LocalManifest 已返回远端实际名（r_path > 老文件原始名 > sanitize），
+	// 无需再做 manifest 扩展。
 	res := &ReconcileResult{DryRun: dryRun}
 
 	type unknownItem struct {
@@ -606,9 +604,14 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 	}
 
 	// ── 归档：清单外文件先、目录后 ──
-	archiveOne := func(u unknownItem, isDir bool) {
+	// 限流退避：连续 31034/errno 6 时指数退避，超过阈值提前结束（下轮对账会重领）。
+	// 失败日志聚合：只记样本+汇总，不逐条刷屏。
+	rateLimitStreak := 0
+	archiveFailCount := 0
+	var archiveFailFirst, archiveFailLast string
+	archiveOne := func(u unknownItem, isDir bool) bool {
 		if err := ctx.Err(); err != nil {
-			return
+			return false
 		}
 		suffix := ""
 		if isDir {
@@ -623,19 +626,43 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 			if len(res.Samples) < 50 {
 				res.Samples = append(res.Samples, u.rel+suffix)
 			}
-			return
+			return true
 		}
-		archived, aerr := s.archiveRemote(ctx, u.rel, u.rel, u.mtime)
+		// 限流退避：连续失败时指数等待（2s → 4s → 8s …，上限 30s）
+		if rateLimitStreak >= 3 {
+			backoff := time.Duration(1<<min(rateLimitStreak-2, 5)) * time.Second
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(backoff):
+			}
+		}
+		archived, aerr := s.archiveRemote(ctx, u.rel, u.rel, u.rel, u.mtime) // u.rel 就是远端实际名
 		if aerr != nil {
 			if isRateLimited(aerr) {
 				s.lim.onRateLimit()
+				rateLimitStreak++
+				if rateLimitStreak > 8 {
+					s.logf("[对账] 连续限流 %d 次，提前结束本轮归档（下轮重试）", rateLimitStreak)
+					return false
+				}
+			} else {
+				rateLimitStreak = 0
 			}
 			res.Errors++
-			s.logf("[对账] 归档失败 %s: %v", u.rel, aerr)
-			return
+			archiveFailCount++
+			if archiveFailFirst == "" {
+				archiveFailFirst = u.rel
+			}
+			archiveFailLast = u.rel
+			return true
 		}
+		rateLimitStreak = 0
 		if !archived {
-			return // 源已不存在（如被父目录整棵归档带走）
+			return true // 源已不存在（如被父目录整棵归档带走）
 		}
 		if isDir {
 			res.ArchivedDirs++
@@ -646,13 +673,22 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 			res.Samples = append(res.Samples, u.rel+suffix)
 		}
 		s.logf("[对账-归档] %s%s", u.rel, suffix)
+		return true
 	}
 	sort.Slice(unknownFiles, func(i, j int) bool { return unknownFiles[i].rel < unknownFiles[j].rel })
 	for _, u := range unknownFiles {
-		archiveOne(u, false)
+		if !archiveOne(u, false) {
+			break
+		}
 	}
 	for _, u := range collapsed {
-		archiveOne(u, true)
+		if !archiveOne(u, true) {
+			break
+		}
+	}
+	// 归档失败汇总（不再逐条刷日志）
+	if archiveFailCount > 0 {
+		s.logf("[对账] 归档失败 %d 项（下轮重试），首: %s … 末: %s", archiveFailCount, archiveFailFirst, archiveFailLast)
 	}
 
 	res.Elapsed = time.Since(t0)

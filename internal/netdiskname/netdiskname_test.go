@@ -68,8 +68,8 @@ func TestSanitizeRemoteComponent(t *testing.T) {
 	tests := []struct{ in, want string }{
 		// 数学 Sans-Serif Bold Italic（实际问题文件：𝙞𝙥𝙖𝙙）
 		{"\U0001D65E\U0001D665\U0001D656\U0001D659电脑高清壁纸", "ipad电脑高清壁纸"},
-		// 全角竖线
-		{"a｜b.jpg", "a|b.jpg"},
+		// 全角竖线 → _（半角 | 是网盘非法字符，不能保留）
+		{"a｜b.jpg", "a_b.jpg"},
 		// emoji
 		{"壁纸\U0001F34E壁纸.jpg", "壁纸_壁纸.jpg"},
 		// 零宽字符去掉

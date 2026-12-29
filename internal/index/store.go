@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"bdsync/internal/netdiskname"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -170,6 +172,10 @@ func (s *Store) ensureSchema() error {
 	}
 	// 迁移：entry.renamed_from（镜像模式改名管道，M2）
 	if err := s.addMissingColumn("entry", "renamed_from", "TEXT"); err != nil {
+		return err
+	}
+	// 迁移：entry.r_path（远端实际文件名，v2）
+	if err := s.addMissingColumn("entry", "r_path", "TEXT"); err != nil {
 		return err
 	}
 	return nil
@@ -483,6 +489,7 @@ type PendingEntry struct {
 	DoneBlocks string // 已完成分片（JSON 数组）
 	HasRemote  bool   // 远端同路径有副本（镜像模式：覆盖前先归档）
 	RMtime     int64  // 远端副本 mtime（归档目标名用）
+	RPath      string // 远端实际文件名（空 = 未上传过，用 SanitizeRemotePath）
 }
 
 // maxAttempts -- 单文件上传/归档尝试上限。
@@ -500,7 +507,7 @@ const MaxAttempts = maxAttempts
 var pendingSelect = `
 	SELECT rel_path, COALESCE(l_size,0), COALESCE(l_mtime_ns,0), COALESCE(l_md5,''),
 	       COALESCE(l_settled_ns,0), attempts, COALESCE(upload_id,''), COALESCE(done_blocks,''),
-	       CASE WHEN r_fsid IS NULL THEN 0 ELSE 1 END, COALESCE(r_mtime,0)
+	       CASE WHEN r_fsid IS NULL THEN 0 ELSE 1 END, COALESCE(r_mtime,0), COALESCE(r_path,'')
 	FROM entry
 	WHERE pair_id=? AND is_dir=0 AND state IN (2,4,6) AND attempts < ` + strconv.Itoa(maxAttempts) + `
 	  AND COALESCE(last_err,'') NOT LIKE '非法文件名:%'
@@ -512,7 +519,7 @@ func scanPending(rows *sql.Rows) ([]PendingEntry, error) {
 		var e PendingEntry
 		var hasRemote int
 		if err := rows.Scan(&e.RelPath, &e.Size, &e.MtimeNs, &e.MD5, &e.SettledNs,
-			&e.Attempts, &e.UploadID, &e.DoneBlocks, &hasRemote, &e.RMtime); err != nil {
+			&e.Attempts, &e.UploadID, &e.DoneBlocks, &hasRemote, &e.RMtime, &e.RPath); err != nil {
 			return nil, err
 		}
 		e.HasRemote = hasRemote != 0
@@ -817,13 +824,13 @@ func (s *Store) FailUpload(ctx context.Context, e PendingEntry, errMsg string) (
 // 索引自认为一致，表现为静默漏备份。
 //
 // applied=false 表示快照已变：保留 Detector 写入的新状态，下轮自动重传。
-func (s *Store) FinishUpload(ctx context.Context, e PendingEntry, fsid, rSize, rMtime int64, rMd5 string) (bool, error) {
+func (s *Store) FinishUpload(ctx context.Context, e PendingEntry, fsid, rSize, rMtime int64, rMd5, rPath string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
-		UPDATE entry SET state=?, r_fsid=?, r_size=?, r_mtime=?, r_md5=?, last_sync=?,
+		UPDATE entry SET state=?, r_fsid=?, r_size=?, r_mtime=?, r_md5=?, r_path=?, last_sync=?,
 			upload_id=NULL, done_blocks=NULL, attempts=0, last_err=NULL
 		WHERE pair_id=? AND rel_path=? AND state=?
 		  AND COALESCE(l_mtime_ns,0)=? AND COALESCE(l_size,0)=?`,
-		StateIdentical, fsid, rSize, rMtime, rMd5, time.Now().Unix(),
+		StateIdentical, fsid, rSize, rMtime, rMd5, rPath, time.Now().Unix(),
 		s.pairID, e.RelPath, StateInProgress, e.MtimeNs, e.Size)
 	if err != nil {
 		return false, err
@@ -1072,19 +1079,29 @@ func (s *Store) ClearRenamedSubtree(ctx context.Context, prefix string) error {
 // "清单外"并归档（与"RA == 本地清单"语义一致）。
 func (s *Store) LocalManifest(ctx context.Context) (map[string]bool, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT rel_path, is_dir FROM entry WHERE pair_id=? AND state != 9`, s.pairID)
+		`SELECT rel_path, is_dir, COALESCE(r_path,''), CASE WHEN r_fsid IS NULL THEN 0 ELSE 1 END
+		 FROM entry WHERE pair_id=? AND state != 9`, s.pairID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	m := make(map[string]bool, 50000)
 	for rows.Next() {
-		var rel string
-		var isDir int
-		if err := rows.Scan(&rel, &isDir); err != nil {
+		var rel, rPath string
+		var isDir, hasRemote int
+		if err := rows.Scan(&rel, &isDir, &rPath, &hasRemote); err != nil {
 			return nil, err
 		}
-		m[rel] = isDir != 0
+		// 远端实际名：r_path > 老文件原始名 > sanitize（未上传的新文件）
+		remoteName := rPath
+		if remoteName == "" {
+			if hasRemote != 0 {
+				remoteName = rel // 老文件：远端是原始名
+			} else {
+				remoteName = netdiskname.SanitizeRemotePath(rel)
+			}
+		}
+		m[remoteName] = isDir != 0
 	}
 	return m, rows.Err()
 }

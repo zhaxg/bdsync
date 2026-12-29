@@ -45,7 +45,15 @@ func StateName(s int) string {
 }
 
 // SchemaVersion -- sync_pair.schema_ver。
-const SchemaVersion = 1
+const SchemaVersion = 2
+
+// migrationV2 -- v1→v2：加 r_path（远端实际文件名）。
+// 含特殊 Unicode 的文件名上传时被 SanitizeRemotePath 规范化，
+// 但 DB 之前不记录远端实际叫什么，导致后续比对/归档用 sanitize 后的名字
+// 去匹配远端原始名，永远对不上 → 误判"清单外"→ 误归档/重传。
+var migrationV2 = []string{
+	`ALTER TABLE entry ADD COLUMN r_path TEXT`,
+}
 
 // ddl 逐条执行（IF NOT EXISTS，可重复初始化）。
 var ddl = []string{
