@@ -436,6 +436,14 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 	if err != nil {
 		return nil, err
 	}
+	// 远端路径用的是 SanitizeRemotePath 规范化后的名字（上传/归档/改名统一走），
+	// manifest 的 key 也必须走同一条规范化，否则含特殊字符的文件永远对不上：
+	// 远端返回 "ipad壁纸.jpg"，manifest 里是 "𝙞𝙥𝙖𝙙壁纸.jpg"，比对必错。
+	sanitizedManifest := make(map[string]bool, len(manifest))
+	for rel, isDir := range manifest {
+		sanitizedManifest[netdiskname.SanitizeRemotePath(rel)] = isDir
+	}
+	manifest = sanitizedManifest
 	res := &ReconcileResult{DryRun: dryRun}
 
 	type unknownItem struct {
