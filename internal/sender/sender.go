@@ -833,7 +833,24 @@ func (s *Sender) uploadOne(ctx context.Context, e index.PendingEntry, stats *Sta
 			if a := Classify(cerr); a == ActionRetry && backoffSleep(ctx, attempt) {
 				continue
 			}
-			return fail(fmt.Errorf("合并失败: %w", cerr), ActionFail)
+			// 合并被服务端拒绝（如 -7 "分享已删除"）时，回退单请求直传：
+			// 小文件走直传完全可行，且绕开分片/合并整条链路的服务端缺陷。
+			s.logf("[~] %s 合并失败，回退单请求直传", e.RelPath)
+			full2 := filepath.Join(s.localRoot, filepath.FromSlash(e.RelPath))
+			f2, ferr2 := os.Open(full2)
+			if ferr2 != nil {
+				return fail(fmt.Errorf("合并失败且直传打开文件失败: %w", ferr2), ActionFail)
+			}
+			defer f2.Close()
+			if derr := s.bc.UploadSingle(remotePath, policy, f2, lfc.Length); derr != nil {
+				return fail(fmt.Errorf("合并失败且直传也失败: %w", derr), ActionFail)
+			}
+			s.logf("[+] %s  (直传)", e.RelPath)
+			fi, merr := s.bc.Meta(remotePath)
+			if merr != nil {
+				return fail(fmt.Errorf("直传成功但取元信息失败: %w", merr), ActionFail)
+			}
+			return finish(fi, false)
 		}
 
 		// ── 5.5 修正服务端 md5 元数据（分片上传的已知服务端问题，best-effort）──

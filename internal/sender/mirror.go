@@ -458,7 +458,8 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 	knownDirs := map[string]bool{s.remoteRoot: true}
 
 	// ── 并发 BFS 列举（.history 永不参与）──
-	const workers = 8
+	// 并发太高会被百度 API 限流（返回空 JSON/EOF），实测 8 并发在大树上频繁触发。
+	const workers = 3
 	level := []string{s.remoteRoot}
 	for len(level) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -475,6 +476,14 @@ func (s *Sender) ReconcileRemote(ctx context.Context, dryRun bool) (*ReconcileRe
 			go func(dir string) {
 				defer func() { <-sem; wg.Done() }()
 				items, lerr := s.bc.List(dir)
+				if lerr != nil {
+					// API 偶发返回空 JSON/EOF（限流），退避重试一次
+					select {
+					case <-ctx.Done():
+					case <-time.After(2 * time.Second):
+					}
+					items, lerr = s.bc.List(dir)
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				if lerr != nil {
